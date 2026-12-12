@@ -14,6 +14,7 @@ import pytest
 
 import pyfixest as pf
 from pyfixest.demeaners import MapDemeaner
+from pyfixest.estimation.formula.batch import BatchedModelMatrices
 from pyfixest.estimation.formula.parse import Formula
 from pyfixest.estimation.internals.model_state import (
     EstimationOptions,
@@ -282,6 +283,26 @@ def test_quantile_process_children_get_distinct_quantiles_shared_options():
 # ---------------------------------------------------------------------------
 
 
+def test_multiple_estimation_keeps_formula_order_across_batches():
+    """Return models in formula order when a batch's models are not adjacent.
+
+    `X2` has missing values, so the first and the third model share an
+    estimation sample and the second has its own.
+    """
+    data = pf.get_data(N=200, seed=17).dropna()
+    data.loc[data.index[::4], "X2"] = np.nan
+    multi = pf.feols("Y ~ sw(X1, X2, Z1) | f1", data=data)
+    assert list(multi.all_fitted_models) == [
+        "Y ~ X1 | f1",
+        "Y ~ X2 | f1",
+        "Y ~ Z1 | f1",
+    ]
+    assert [fit.sample_info.n_rows for fit in multi.to_list()] == [
+        pf.feols(f"Y ~ {regressor} | f1", data=data).sample_info.n_rows
+        for regressor in ["X1", "X2", "Z1"]
+    ]
+
+
 def test_public_feols_matches_legacy_behavior():
     """Sanity check: the planner doesn't change end-to-end results."""
     data = pf.get_data()
@@ -332,14 +353,17 @@ def test_fit_one_uses_the_structural_lifecycle_contract():
         method="quantreg",
         model_cls=StubModel,
         formula=formula,
-        fixef_key=None,
         data=pf.get_data(),
         options=EstimationOptions(**_SHARED_OPTIONS),
         sample_split=None,
     )
+    model_matrices = BatchedModelMatrices(spec.data)
+    model_matrices.add(formula)
 
     fit_one(
         spec,
+        batch=model_matrices.batches[0],
+        position=0,
         lookup_demeaned_data={},
         lookup_preconditioner={},
         vcov=iid,
